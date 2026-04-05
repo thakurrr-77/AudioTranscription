@@ -43,13 +43,33 @@ npm install
 
 ### Database Setup
 
-1. Make sure you have a PostgreSQL database set up.
-2. Update your `apps/server/.env` with your PostgreSQL connection details.
-3. Apply the schema:
+1. **Create the Database**: 
+   Connect to your PostgreSQL server and create the database named `my_better_t_app`:
+   ```sql
+   CREATE DATABASE "my_better_t_app";
+   ```
 
-```bash
-npm run db:push
-```
+2. **Configure Environment Variables**:
+   Create a `.env` file in the root directory (or update the existing ones in `apps/server/` and `apps/server/src/`):
+   ```env
+   PORT=3000
+   DATABASE_URL=postgresql://shubham_user:hello123@localhost:5432/my_better_t_app
+   CORS_ORIGIN=http://localhost:3001
+   NODE_ENV=development
+   ```
+
+3. **Grant Permissions**:
+   Ensure your database user has the necessary permissions to create tables in the `public` schema. Run these commands inside the `my_better_t_app` database:
+   ```sql
+   GRANT ALL ON SCHEMA public TO "shubham_user";
+   ALTER SCHEMA public OWNER TO "shubham_user";
+   ```
+
+4. **Initialize the Schema**:
+   Push the Drizzle schema to your database to create the `chunk_acks` table:
+   ```bash
+   npm run db:push
+   ```
 
 ### Run Development
 

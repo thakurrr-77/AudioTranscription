@@ -1,2 +1,30 @@
-node_modules
-dist
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build
+dist/
+.next/
+out/
+build/
+.turbo/
+
+# Environment
+.env*
+!.env.example
+
+# Local databases/Buckets
+apps/server/bucket/
+/db-check.ts
+/db-setup.ts
+/db-permissions.ts
+/create-table.ts
+/check-table.ts
+/check-owner.ts
+
+# Misc
+.DS_Store
+*.log
+.vscode/
+.idea/
