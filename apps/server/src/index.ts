@@ -18,4 +18,7 @@ app.get("/", (c) => {
   return c.text("OK");
 });
 
-export default app;
+export default {
+  port: Number(env.PORT),
+  fetch: app.fetch,
+};

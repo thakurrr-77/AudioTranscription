@@ -1,14 +1,20 @@
+"use client"
+
 import { useCallback, useEffect, useRef, useState } from "react"
+import { OPFSStorage } from "@/lib/opfs-storage"
+import { transcriber } from "@/lib/transcriber"
 
 const SAMPLE_RATE = 16000
 const BUFFER_SIZE = 4096
 
 export interface WavChunk {
   id: string
+  index: number
   blob: Blob
   url: string
   duration: number
   timestamp: number
+  transcript?: string
 }
 
 export type RecorderStatus = "idle" | "requesting" | "recording" | "paused"
@@ -16,6 +22,7 @@ export type RecorderStatus = "idle" | "requesting" | "recording" | "paused"
 interface UseRecorderOptions {
   chunkDuration?: number
   deviceId?: string
+  onChunk?: (chunk: WavChunk) => void | Promise<void>
 }
 
 function encodeWav(samples: Float32Array, sampleRate: number): Blob {
@@ -66,27 +73,75 @@ function resample(input: Float32Array, fromRate: number, toRate: number): Float3
 }
 
 export function useRecorder(options: UseRecorderOptions = {}) {
-  const { chunkDuration = 5, deviceId } = options
+  const { chunkDuration = 5, deviceId, onChunk } = options
 
   const [status, setStatus] = useState<RecorderStatus>("idle")
   const [chunks, setChunks] = useState<WavChunk[]>([])
   const [elapsed, setElapsed] = useState(0)
   const [stream, setStream] = useState<MediaStream | null>(null)
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [liveTranscript, setLiveTranscript] = useState("")
 
   const streamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
   const processorRef = useRef<ScriptProcessorNode | null>(null)
   const samplesRef = useRef<Float32Array[]>([])
   const sampleCountRef = useRef(0)
+  const chunkIndexRef = useRef(0)
   const chunkThreshold = SAMPLE_RATE * chunkDuration
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null)
   const startTimeRef = useRef(0)
   const pausedElapsedRef = useRef(0)
   const statusRef = useRef<RecorderStatus>("idle")
+  const storageRef = useRef<OPFSStorage | null>(null)
 
   statusRef.current = status
 
-  const flushChunk = useCallback(() => {
+  const processChunk = useCallback(async (merged: Float32Array) => {
+    const blob = encodeWav(merged, SAMPLE_RATE)
+    const url = URL.createObjectURL(blob)
+    const index = chunkIndexRef.current++
+    const id = crypto.randomUUID()
+
+    // Flush the live transcript for this chunk boundary
+    const transcript = transcriber.flushForChunk()
+    console.log(`🎤 Chunk ${index} transcript: "${transcript}"`);
+
+    const chunk: WavChunk = {
+      id,
+      index,
+      blob,
+      url,
+      duration: merged.length / SAMPLE_RATE,
+      timestamp: Date.now(),
+      transcript: transcript || undefined,
+    }
+
+    setChunks((prev) => [...prev, chunk])
+    setLiveTranscript("")
+    
+    // Save Audio to OPFS
+    if (storageRef.current) {
+      try {
+        await storageRef.current.saveChunk(index, blob)
+      } catch (err) {
+        console.error("Failed to save audio to OPFS:", err)
+      }
+    }
+
+    // Save Transcript to OPFS
+    if (storageRef.current && transcript) {
+      try {
+        await storageRef.current.saveTranscript(index, transcript)
+      } catch (err) {
+        console.error("Failed to save transcript to OPFS:", err)
+      }
+    }
+
+    onChunk?.(chunk)
+  }, [onChunk])
+
+  const flushChunk = useCallback(async () => {
     if (samplesRef.current.length === 0) return
 
     const totalLen = samplesRef.current.reduce((n, b) => n + b.length, 0)
@@ -99,17 +154,8 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     samplesRef.current = []
     sampleCountRef.current = 0
 
-    const blob = encodeWav(merged, SAMPLE_RATE)
-    const url = URL.createObjectURL(blob)
-    const chunk: WavChunk = {
-      id: crypto.randomUUID(),
-      blob,
-      url,
-      duration: merged.length / SAMPLE_RATE,
-      timestamp: Date.now(),
-    }
-    setChunks((prev) => [...prev, chunk])
-  }, [])
+    await processChunk(merged)
+  }, [processChunk])
 
   const start = useCallback(async () => {
     if (statusRef.current === "recording") return
@@ -122,12 +168,23 @@ export function useRecorder(options: UseRecorderOptions = {}) {
           : { echoCancellation: true, noiseSuppression: true },
       })
 
+      const currentSessionId = `session-${Date.now()}`
+      const storage = new OPFSStorage(currentSessionId)
+      await storage.init()
+      storageRef.current = storage
+      setSessionId(currentSessionId)
+
+      // Start the Web Speech API transcriber for real-time text
+      transcriber.start((text) => {
+        setLiveTranscript(text)
+      })
+
       const audioCtx = new AudioContext()
       const source = audioCtx.createMediaStreamSource(mediaStream)
       const processor = audioCtx.createScriptProcessor(BUFFER_SIZE, 1, 1)
       const nativeSampleRate = audioCtx.sampleRate
 
-      processor.onaudioprocess = (e) => {
+      processor.onaudioprocess = async (e) => {
         if (statusRef.current !== "recording") return
 
         const input = e.inputBuffer.getChannelData(0)
@@ -137,7 +194,6 @@ export function useRecorder(options: UseRecorderOptions = {}) {
         sampleCountRef.current += resampled.length
 
         if (sampleCountRef.current >= chunkThreshold) {
-          // flush synchronously from the collected buffers
           const totalLen = samplesRef.current.reduce((n, b) => n + b.length, 0)
           const merged = new Float32Array(totalLen)
           let off = 0
@@ -148,16 +204,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
           samplesRef.current = []
           sampleCountRef.current = 0
 
-          const blob = encodeWav(merged, SAMPLE_RATE)
-          const url = URL.createObjectURL(blob)
-          const chunk: WavChunk = {
-            id: crypto.randomUUID(),
-            blob,
-            url,
-            duration: merged.length / SAMPLE_RATE,
-            timestamp: Date.now(),
-          }
-          setChunks((prev) => [...prev, chunk])
+          processChunk(merged)
         }
       }
 
@@ -171,6 +218,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
 
       samplesRef.current = []
       sampleCountRef.current = 0
+      chunkIndexRef.current = 0
       pausedElapsedRef.current = 0
       startTimeRef.current = Date.now()
       setElapsed(0)
@@ -183,12 +231,15 @@ export function useRecorder(options: UseRecorderOptions = {}) {
           )
         }
       }, 100)
-    } catch {
+    } catch (err) {
+      console.error("Failed to start recorder:", err)
       setStatus("idle")
     }
-  }, [deviceId, chunkThreshold])
+  }, [deviceId, chunkThreshold, processChunk])
 
   const stop = useCallback(() => {
+    // Stop the transcriber and get any remaining text
+    transcriber.stop()
     flushChunk()
 
     processorRef.current?.disconnect()
@@ -202,6 +253,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     audioCtxRef.current = null
     streamRef.current = null
     setStream(null)
+    setLiveTranscript("")
     setStatus("idle")
   }, [flushChunk])
 
@@ -217,9 +269,12 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     setStatus("recording")
   }, [])
 
-  const clearChunks = useCallback(() => {
+  const clearChunks = useCallback(async () => {
     for (const c of chunks) URL.revokeObjectURL(c.url)
     setChunks([])
+    if (storageRef.current) {
+      await storageRef.current.clearSession()
+    }
   }, [chunks])
 
   // cleanup on unmount
@@ -234,5 +289,5 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [])
 
-  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks }
+  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks, liveTranscript }
 }

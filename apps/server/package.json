@@ -12,8 +12,10 @@
   "dependencies": {
     "@my-better-t-app/db": "*",
     "@my-better-t-app/env": "*",
+    "@xenova/transformers": "^2.17.2",
     "dotenv": "^17.2.2",
     "hono": "^4.8.2",
+    "wavefile": "^11.0.0",
     "zod": "^4.1.13"
   },
   "devDependencies": {
