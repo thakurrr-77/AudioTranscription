@@ -70,6 +70,22 @@ function ChunkRow({ chunk, index }: { chunk: WavChunk; index: number }) {
               <span>{formatDuration(chunk.duration)}</span>
               <span className="opacity-50">•</span>
               <span>16kHz PCM</span>
+              <span className="opacity-50">•</span>
+              {chunk.uploadStatus === "uploaded" && (
+                <span className="text-green-500 font-medium">☁️ Synced</span>
+              )}
+              {chunk.uploadStatus === "uploading" && (
+                <span className="text-blue-400 font-medium animate-pulse">⬆ Uploading...</span>
+              )}
+              {chunk.uploadStatus === "failed" && (
+                <span className="text-red-400 font-medium">✗ Failed</span>
+              )}
+              {chunk.uploadStatus === "pending" && (
+                <span className="text-yellow-400 font-medium">⏳ Pending</span>
+              )}
+              {!chunk.uploadStatus && (
+                <span className="text-muted-foreground/40">Local only</span>
+              )}
             </div>
           </div>
         </div>

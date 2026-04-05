@@ -26,6 +26,18 @@ export class OPFSStorage {
     }
   }
 
+  static async listSessions(): Promise<string[]> {
+    const root = await navigator.storage.getDirectory()
+    const sessions: string[] = []
+    // @ts-expect-error - entries() is newer API
+    for await (const [name, handle] of root.entries()) {
+      if (handle.kind === 'directory' && name.startsWith('session-')) {
+        sessions.push(name)
+      }
+    }
+    return sessions
+  }
+
   async saveChunk(index: number, blob: Blob) {
     if (!this.sessionDir) throw new Error("Storage not initialized")
 
