@@ -10,3 +10,12 @@ export const chunkAcks = pgTable("chunk_acks", {
   uploadedAt: timestamp("uploaded_at").defaultNow().notNull(),
   verified: boolean("verified").default(false).notNull(), // reconciliation flag
 });
+
+export const sessions = pgTable("sessions", {
+  id: text("id").primaryKey(), // the sessionId
+  fullBucketKey: text("full_bucket_key").notNull(),
+  totalDuration: integer("total_duration_ms").notNull(),
+  fullTranscript: text("full_transcript"),
+  completedAt: timestamp("completed_at").defaultNow().notNull(),
+  verified: boolean("verified").default(false).notNull(),
+});

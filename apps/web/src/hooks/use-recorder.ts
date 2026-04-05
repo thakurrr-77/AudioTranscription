@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { OPFSStorage } from "@/lib/opfs-storage"
 import { transcriber } from "@/lib/transcriber"
-import { uploadChunk, getSessionAcks } from "@/lib/chunk-uploader"
+import { uploadChunk, getSessionAcks, finalizeSession } from "@/lib/chunk-uploader"
 
 const SAMPLE_RATE = 16000
 const BUFFER_SIZE = 4096
@@ -154,104 +154,55 @@ export function useRecorder(options: UseRecorderOptions = {}) {
       }
     }
 
-    // Step 3: Upload to server bucket
-    const currentSessionId = sessionIdRef.current
-    if (currentSessionId) {
-      setChunks((prev) =>
-        prev.map(c => c.id === id ? { ...c, uploadStatus: "uploading" } : c)
-      )
-
-      const result = await uploadChunk(
-        id,
-        currentSessionId,
-        index,
-        blob,
-        merged.length / SAMPLE_RATE,
-        transcript,
-      )
-
-      setChunks((prev) =>
-        prev.map(c => c.id === id ? { ...c, uploadStatus: result.success ? "uploaded" : "failed" } : c)
-      )
-
-      if (result.success) {
-        console.log(`☁️ Chunk ${index} uploaded: ${result.bucketKey}`)
-      } else {
-        console.error(`❌ Chunk ${index} upload failed: ${result.error}`)
-      }
-    }
-
     onChunk?.(chunk)
-
-    // Trigger sync
-    syncChunks()
   }, [onChunk])
 
-  // Step 3 & 4: Reliability Sync
-  const syncChunks = useCallback(async () => {
-    if (isSyncingRef.current || !storageRef.current || !sessionIdRef.current) return
-    isSyncingRef.current = true
-
+  const finalizeRecording = useCallback(async () => {
+    if (!storageRef.current || !sessionIdRef.current) return
+    
+    console.log(`🏁 Finalizing session ${sessionIdRef.current}...`)
+    
     try {
       // 1. Get all chunks from OPFS
       const opfsChunks = await storageRef.current.getChunks()
       
-      // 2. Get status from DB (Step 4 check)
-      const serverAcks = await getSessionAcks(sessionIdRef.current)
-      const ackIndices = new Set(serverAcks.map((a: any) => a.chunkIndex))
+      // 2. Assemble the full transcript from all chunks
+      let fullTranscript = ""
+      
+      // Sort chunks by index to ensure correct transcript order
+      const sortedChunks = [...opfsChunks]
+        .filter(f => f.name.endsWith('.txt'))
+        .sort((a, b) => {
+          const idxA = parseInt(a.name.split('_')[1])
+          const idxB = parseInt(b.name.split('_')[1])
+          return idxA - idxB
+        })
 
-      // 3. Process each chunk
-      for (const opfsChunk of opfsChunks) {
-        const index = parseInt(opfsChunk.name.split('_')[1])
-        
-        // If already acknowledged (Step 4 success), skip
-        if (ackIndices.has(index)) {
-          setChunks(prev => prev.map(c => 
-            c.index === index ? { ...c, uploadStatus: "uploaded" as const } : c
-          ))
-          continue
+      for (const tFile of sortedChunks) {
+        const text = await tFile.blob.text()
+        if (text) {
+          fullTranscript += (fullTranscript ? " " : "") + text
         }
+      }
 
-        // If not in DB, we need to upload (Step 3 & 4)
-        console.log(`🔄 Syncing missing chunk ${index} to bucket/DB...`)
-        
-        setChunks(prev => prev.map(c => 
-          c.index === index ? { ...c, uploadStatus: "uploading" as const } : c
-        ))
+      // Read audio durations (simplified)
+      const audioChunks = opfsChunks.filter(f => f.name.endsWith('.wav'))
+      const totalDuration = audioChunks.length * 5 // Each chunk is 5s
 
-        // Get transcript if exists
-        let transcript: string | undefined
-        try {
-          const files = await storageRef.current.getChunks()
-          const tFile = files.find(f => f.name === `chunk_${index}.txt`)
-          if (tFile) {
-            transcript = await tFile.blob.text()
-          }
-        } catch (e) {
-          console.warn(`Failed to read transcript for chunk ${index}`)
-        }
+      // 3. One single upload to the server
+      const result = await finalizeSession(
+        sessionIdRef.current,
+        totalDuration,
+        fullTranscript
+      )
 
-        const id = crypto.randomUUID() // Using new UUID for retry to be safe
-        const result = await uploadChunk(
-          id,
-          sessionIdRef.current,
-          index,
-          opfsChunk.blob,
-          5, // Approximate — we could store actual duration in another file if needed
-          transcript
-        )
-
-        setChunks(prev => prev.map(c => 
-          c.index === index ? { 
-            ...c, 
-            uploadStatus: result.success ? "uploaded" as const : "failed" as const 
-          } : c
-        ))
+      if (result.success) {
+        console.log(`✅ Session ${sessionIdRef.current} finalized:`, result.bucketKey)
+      } else {
+        console.error(`❌ Session ${sessionIdRef.current} finalization failed:`, result.error)
       }
     } catch (err) {
-      console.error("Sync failed:", err)
-    } finally {
-      isSyncingRef.current = false
+      console.error("Failed to finalize session:", err)
     }
   }, [])
 
@@ -352,10 +303,13 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [deviceId, chunkThreshold, processChunk])
 
-  const stop = useCallback(() => {
+  const stop = useCallback(async () => {
     // Stop the transcriber and get any remaining text
     transcriber.stop()
-    flushChunk()
+    await flushChunk()
+
+    // Finalize the whole session to the server
+    await finalizeRecording()
 
     processorRef.current?.disconnect()
     streamRef.current?.getTracks().forEach((t) => t.stop())
@@ -370,7 +324,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     setStream(null)
     setLiveTranscript("")
     setStatus("idle")
-  }, [flushChunk])
+  }, [flushChunk, finalizeRecording])
 
   const pause = useCallback(() => {
     if (statusRef.current !== "recording") return

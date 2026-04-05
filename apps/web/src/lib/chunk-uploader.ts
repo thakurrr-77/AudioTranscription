@@ -67,6 +67,34 @@ export async function verifyChunk(chunkId: string): Promise<{
   }
 }
 
+export async function finalizeSession(
+  sessionId: string,
+  totalDuration: number,
+  fullTranscript: string
+): Promise<UploadResult> {
+  try {
+    const response = await fetch(`${SERVER_URL}/api/sessions/upload`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        sessionId,
+        totalDuration,
+        fullTranscript,
+      }),
+    })
+
+    if (!response.ok) {
+      throw new Error(`Server finalized with ${response.status}`)
+    }
+
+    const data = await response.json()
+    return { success: true, bucketKey: data.fullBucketKey }
+  } catch (error) {
+    console.error(`Failed to finalize session ${sessionId}:`, error)
+    return { success: false, error: String(error) }
+  }
+}
+
 export async function getSessionAcks(sessionId: string) {
   try {
     const response = await fetch(`${SERVER_URL}/api/chunks/${sessionId}`)

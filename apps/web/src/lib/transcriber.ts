@@ -11,6 +11,7 @@ class Transcriber {
   private recognition: SpeechRecognition | null = null
   private isRunning = false
   private currentTranscript = ""
+  private lastInterim = ""
   private onResult: TranscriptCallback | null = null
   private chunkIndex = 0
 
@@ -47,11 +48,14 @@ class Transcriber {
       }
 
       if (final) {
-        this.currentTranscript += final
+        this.currentTranscript += (this.currentTranscript ? " " : "") + final
+        this.lastInterim = "" // Clear interim since we got a final
+      } else {
+        this.lastInterim = interim
       }
 
-      // Current full transcript (final + interim)
-      const fullText = (this.currentTranscript + interim).trim()
+      // Track the most recent interim text specifically for this session
+      const fullText = (this.currentTranscript + (this.lastInterim ? " " + this.lastInterim : "")).trim()
       if (fullText && this.onResult) {
         this.onResult(fullText, this.chunkIndex)
       }
@@ -87,8 +91,10 @@ class Transcriber {
 
   /** Call this when a chunk boundary is hit to start fresh transcript for next chunk */
   flushForChunk(): string {
-    const text = this.currentTranscript.trim()
+    // Return what we have finalized so far + any interim we've seen
+    const text = (this.currentTranscript + (this.lastInterim ? " " + this.lastInterim : "")).trim()
     this.currentTranscript = ""
+    this.lastInterim = ""
     this.chunkIndex++
     return text
   }

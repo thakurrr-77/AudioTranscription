@@ -161,3 +161,11 @@ recoding-assignment/
 - `npm run db:generate` — Generate database client/types
 - `npm run db:migrate` — Run database migrations
 - `npm run db:studio` — Open database studio UI
+
+## Screenshots
+
+### Live Recording & Network Finalization
+![Recorder and Network](docs/screenshots/recorder_network.png)
+
+### Database Sessions Table (Finalized)
+![Database Sessions](docs/screenshots/database_sessions.png)

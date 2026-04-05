@@ -1,6 +1,6 @@
 import { env } from "@my-better-t-app/env/server";
 import { db } from "@my-better-t-app/db";
-import { chunkAcks } from "@my-better-t-app/db/schema";
+import { chunkAcks, sessions } from "@my-better-t-app/db/schema";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -83,6 +83,48 @@ app.post("/api/chunks/upload", async (c) => {
       message: error.message,
       details: String(error)
     }, 500);
+  }
+});
+
+// ─── Step 3 & 4 finalized: Upload full session (End-to-End) ───────
+app.post("/api/sessions/upload", async (c) => {
+  try {
+    const { sessionId, totalDuration, fullTranscript } = await c.req.json();
+
+    if (!sessionId) {
+      return c.json({ error: "Missing sessionId" }, 400);
+    }
+
+    // Ensure bucket directory exists
+    await mkdir(join(BUCKET_DIR, sessionId), { recursive: true });
+
+    // Store the full transcript as a whole
+    const fullBucketKey = `${sessionId}/full_session.txt`;
+    const filePath = join(BUCKET_DIR, fullBucketKey);
+    await writeFile(filePath, fullTranscript || "");
+
+    console.log(`📜 Stored full session transcript: ${fullBucketKey}`);
+
+    // DB acknowledgment for the whole session
+    await db.insert(sessions).values({
+      id: sessionId,
+      fullBucketKey,
+      totalDuration: Math.round(Number(totalDuration || 0) * 1000),
+      fullTranscript: fullTranscript || null,
+    }).onConflictDoUpdate({
+      target: sessions.id,
+      set: {
+        fullBucketKey,
+        completedAt: new Date(),
+        verified: false,
+      },
+    });
+
+    console.log(`✅ Session finalized in DB: ${sessionId}`);
+    return c.json({ success: true, fullBucketKey });
+  } catch (error: any) {
+    console.error("🔥 Session finalize error:", error);
+    return c.json({ error: "Failed to finalize session", message: error.message }, 500);
   }
 });
 
