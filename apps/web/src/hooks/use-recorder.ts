@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { OPFSStorage } from "@/lib/opfs-storage"
 import { transcriber } from "@/lib/transcriber"
-import { uploadChunk, getSessionAcks, finalizeSession } from "@/lib/chunk-uploader"
+import { uploadChunk, getRecordingAcks, finalizeRecording as finalizeSessionUpload } from "@/lib/chunk-uploader"
 
 const SAMPLE_RATE = 16000
 const BUFFER_SIZE = 4096
@@ -24,7 +24,7 @@ export interface WavChunk {
 export interface ChunkMetadata {
   id: string
   index: number
-  sessionId: string
+  recordingId: string
   duration: number
   transcript?: string
   status: "pending" | "uploading" | "uploaded" | "failed"
@@ -92,7 +92,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
   const [chunks, setChunks] = useState<WavChunk[]>([])
   const [elapsed, setElapsed] = useState(0)
   const [stream, setStream] = useState<MediaStream | null>(null)
-  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [recordingId, setRecordingId] = useState<string | null>(null)
   const [liveTranscript, setLiveTranscript] = useState("")
 
   const streamRef = useRef<MediaStream | null>(null)
@@ -107,8 +107,9 @@ export function useRecorder(options: UseRecorderOptions = {}) {
   const pausedElapsedRef = useRef(0)
   const statusRef = useRef<RecorderStatus>("idle")
   const storageRef = useRef<OPFSStorage | null>(null)
-  const sessionIdRef = useRef<string | null>(null)
+  const recordingIdRef = useRef<string | null>(null)
   const isSyncingRef = useRef(false)
+  const fullTranscriptRef = useRef("")
 
   statusRef.current = status
 
@@ -154,52 +155,58 @@ export function useRecorder(options: UseRecorderOptions = {}) {
       }
     }
 
+    // Append to in-memory full transcript
+    if (transcript) {
+      fullTranscriptRef.current += (fullTranscriptRef.current ? " " : "") + transcript
+    }
+
     onChunk?.(chunk)
+
+    // Fire upload immediately
+    if (recordingIdRef.current) {
+      setChunks((prev) => prev.map(c => c.id === id ? { ...c, uploadStatus: "uploading" } : c))
+      try {
+        const uploadRes = await uploadChunk(id, recordingIdRef.current, index, blob, chunk.duration, transcript)
+        if (uploadRes.success) {
+          // Delete from OPFS upon successful upload
+          if (storageRef.current) {
+            await storageRef.current.deleteChunk(index)
+          }
+          setChunks((prev) => prev.map(c => c.id === id ? { ...c, uploadStatus: "uploaded", bucketKey: uploadRes.bucketKey } : c))
+        } else {
+          setChunks((prev) => prev.map(c => c.id === id ? { ...c, uploadStatus: "failed" } : c))
+        }
+      } catch (err) {
+        setChunks((prev) => prev.map(c => c.id === id ? { ...c, uploadStatus: "failed" } : c))
+      }
+    }
   }, [onChunk])
 
-  const finalizeRecording = useCallback(async () => {
-    if (!storageRef.current || !sessionIdRef.current) return
+  const finalizeRecording = useCallback(async (recordingName?: string) => {
+    if (!storageRef.current || !recordingIdRef.current) return
     
-    console.log(`🏁 Finalizing session ${sessionIdRef.current}...`)
+    console.log(`🏁 Finalizing recording ${recordingIdRef.current}...`)
     
     try {
-      // 1. Get all chunks from OPFS
-      const opfsChunks = await storageRef.current.getChunks()
+      // We no longer read all chunks from OPFS for the transcript because successfully uploaded ones are deleted.
+      // We use our in-memory full transcript.
+      const fullTranscript = fullTranscriptRef.current
       
-      // 2. Assemble the full transcript from all chunks
-      let fullTranscript = ""
-      
-      // Sort chunks by index to ensure correct transcript order
-      const sortedChunks = [...opfsChunks]
-        .filter(f => f.name.endsWith('.txt'))
-        .sort((a, b) => {
-          const idxA = parseInt(a.name.split('_')[1])
-          const idxB = parseInt(b.name.split('_')[1])
-          return idxA - idxB
-        })
+      // We calculate total duration from recorder timing
+      const totalDuration = pausedElapsedRef.current + (Date.now() - startTimeRef.current) / 1000
 
-      for (const tFile of sortedChunks) {
-        const text = await tFile.blob.text()
-        if (text) {
-          fullTranscript += (fullTranscript ? " " : "") + text
-        }
-      }
-
-      // Read audio durations (simplified)
-      const audioChunks = opfsChunks.filter(f => f.name.endsWith('.wav'))
-      const totalDuration = audioChunks.length * 5 // Each chunk is 5s
-
-      // 3. One single upload to the server
-      const result = await finalizeSession(
-        sessionIdRef.current,
+      // One single upload to the server for final session
+      const result = await finalizeSessionUpload(
+        recordingIdRef.current,
         totalDuration,
-        fullTranscript
+        fullTranscript,
+        recordingName
       )
 
       if (result.success) {
-        console.log(`✅ Session ${sessionIdRef.current} finalized:`, result.bucketKey)
+        console.log(`✅ Recording ${recordingIdRef.current} finalized:`, result.bucketKey)
       } else {
-        console.error(`❌ Session ${sessionIdRef.current} finalization failed:`, result.error)
+        console.error(`❌ Recording ${recordingIdRef.current} finalization failed:`, result.error)
       }
     } catch (err) {
       console.error("Failed to finalize session:", err)
@@ -233,12 +240,16 @@ export function useRecorder(options: UseRecorderOptions = {}) {
           : { echoCancellation: true, noiseSuppression: true },
       })
 
-      const currentSessionId = `session-${Date.now()}`
-      const storage = new OPFSStorage(currentSessionId)
+      const currentRecordingId = `recording-${Date.now()}`
+      const storage = new OPFSStorage(currentRecordingId)
       await storage.init()
       storageRef.current = storage
-      sessionIdRef.current = currentSessionId
-      setSessionId(currentSessionId)
+      recordingIdRef.current = currentRecordingId
+      setRecordingId(currentRecordingId)
+      
+      // Clear previous states when starting a new recording
+      setChunks([])
+      fullTranscriptRef.current = ""
 
       // Start the Web Speech API transcriber for real-time text
       transcriber.start((text) => {
@@ -303,13 +314,13 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [deviceId, chunkThreshold, processChunk])
 
-  const stop = useCallback(async () => {
+  const stop = useCallback(async (name?: string) => {
     // Stop the transcriber and get any remaining text
     transcriber.stop()
     await flushChunk()
 
     // Finalize the whole session to the server
-    await finalizeRecording()
+    await finalizeRecording(name)
 
     processorRef.current?.disconnect()
     streamRef.current?.getTracks().forEach((t) => t.stop())
@@ -342,7 +353,7 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     for (const c of chunks) URL.revokeObjectURL(c.url)
     setChunks([])
     if (storageRef.current) {
-      await storageRef.current.clearSession()
+      await storageRef.current.clearRecording()
     }
   }, [chunks])
 
@@ -358,5 +369,5 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [])
 
-  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks, liveTranscript }
+  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks, liveTranscript, recordingId }
 }

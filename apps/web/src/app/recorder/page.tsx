@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@my-better-t-app/ui/components/card"
+import { Input } from "@my-better-t-app/ui/components/input"
 import { LiveWaveform } from "@/components/ui/live-waveform"
 import { useRecorder, type WavChunk } from "@/hooks/use-recorder"
 
@@ -120,13 +121,29 @@ export default function RecorderPage() {
   const isPaused = status === "paused"
   const isActive = isRecording || isPaused
 
+  const [showSaveModal, setShowSaveModal] = useState(false)
+  const [recordingName, setRecordingName] = useState("")
+
   const handlePrimary = useCallback(() => {
     if (isActive) {
-      stop()
+      pause()
+      setShowSaveModal(true)
     } else {
       start()
     }
-  }, [isActive, stop, start])
+  }, [isActive, pause, start])
+
+  const handleConfirmSave = useCallback(() => {
+    setShowSaveModal(false)
+    const name = recordingName.trim() || `Recording ${new Date().toLocaleString()}`
+    setRecordingName("")
+    stop(name)
+  }, [recordingName, stop])
+
+  const handleCancelSave = useCallback(() => {
+    setShowSaveModal(false)
+    resume()
+  }, [resume])
 
   return (
     <div className="container mx-auto flex max-w-2xl flex-col items-center gap-8 px-4 py-12">
@@ -268,6 +285,37 @@ export default function RecorderPage() {
           </div>
         )}
       </div>
+
+      {showSaveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+          <Card className="w-full max-w-sm shadow-2xl border-border/50 animate-in fade-in zoom-in-95 duration-200">
+            <CardHeader>
+              <CardTitle>Save Recording</CardTitle>
+              <CardDescription>Enter a name for your transcription session.</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <label htmlFor="recordingName" className="text-sm font-medium leading-none">Recording Name</label>
+                <Input
+                  id="recordingName"
+                  placeholder="e.g. Sync Meeting"
+                  value={recordingName}
+                  onChange={(e) => setRecordingName(e.target.value)}
+                  autoFocus
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleConfirmSave()
+                    if (e.key === 'Escape') handleCancelSave()
+                  }}
+                />
+              </div>
+            </CardContent>
+            <div className="flex items-center p-6 pt-0 gap-2 justify-end">
+              <Button variant="outline" onClick={handleCancelSave}>Resume</Button>
+              <Button onClick={handleConfirmSave}>Save & Stop</Button>
+            </div>
+          </Card>
+        </div>
+      )}
     </div>
   )
 }

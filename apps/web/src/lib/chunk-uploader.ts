@@ -14,7 +14,7 @@ export interface UploadResult {
 
 export async function uploadChunk(
   chunkId: string,
-  sessionId: string,
+  recordingId: string,
   chunkIndex: number,
   blob: Blob,
   duration: number,
@@ -22,9 +22,9 @@ export async function uploadChunk(
 ): Promise<UploadResult> {
   try {
     const formData = new FormData()
-    // formData.append("audio", blob, `chunk_${chunkIndex}.wav`) // NO AUDIO
+    formData.append("audio", blob, `chunk_${chunkIndex}.wav`)
     formData.append("chunkId", chunkId)
-    formData.append("sessionId", sessionId)
+    formData.append("recordingId", recordingId)
     formData.append("chunkIndex", String(chunkIndex))
     formData.append("duration", String(duration))
     if (transcript) {
@@ -67,19 +67,21 @@ export async function verifyChunk(chunkId: string): Promise<{
   }
 }
 
-export async function finalizeSession(
-  sessionId: string,
+export async function finalizeRecording(
+  recordingId: string,
   totalDuration: number,
-  fullTranscript: string
+  fullTranscript: string,
+  recordingName?: string
 ): Promise<UploadResult> {
   try {
-    const response = await fetch(`${SERVER_URL}/api/sessions/upload`, {
+    const response = await fetch(`${SERVER_URL}/api/recordings/upload`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        sessionId,
+        recordingId,
         totalDuration,
         fullTranscript,
+        recordingName,
       }),
     })
 
@@ -90,14 +92,14 @@ export async function finalizeSession(
     const data = await response.json()
     return { success: true, bucketKey: data.fullBucketKey }
   } catch (error) {
-    console.error(`Failed to finalize session ${sessionId}:`, error)
+    console.error(`Failed to finalize recording ${recordingId}:`, error)
     return { success: false, error: String(error) }
   }
 }
 
-export async function getSessionAcks(sessionId: string) {
+export async function getRecordingAcks(recordingId: string) {
   try {
-    const response = await fetch(`${SERVER_URL}/api/chunks/${sessionId}`)
+    const response = await fetch(`${SERVER_URL}/api/chunks/${recordingId}`)
     const data = await response.json()
     return data.acks || []
   } catch (error) {

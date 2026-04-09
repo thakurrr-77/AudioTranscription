@@ -31,46 +31,37 @@ app.post("/api/chunks/upload", async (c) => {
     const formData = await c.req.formData();
     const audio = formData.get("audio") as Blob | null;
     const chunkId = formData.get("chunkId") as string | null;
-    const sessionId = formData.get("sessionId") as string | null;
+    const recordingId = formData.get("recordingId") as string | null;
     const chunkIndex = formData.get("chunkIndex") as string | null;
     const duration = formData.get("duration") as string | null;
     const transcript = formData.get("transcript") as string | null;
 
-    if (!chunkId || !sessionId || chunkIndex === null) {
+    if (!chunkId || !recordingId || chunkIndex === null) {
       return c.json({ error: "Missing required fields" }, 400);
     }
 
     // Ensure bucket directory exists
-    await mkdir(join(BUCKET_DIR, sessionId), { recursive: true });
+    await mkdir(join(BUCKET_DIR, recordingId), { recursive: true });
 
-    // ─── Step 3: Upload chunk to storage bucket (TRANSCRIPT ONLY) ──
+    // ─── Step 3: Upload chunk to storage bucket ──
     let bucketKey = "";
+    if (audio) {
+      const arrayBuffer = await audio.arrayBuffer();
+      const audioBuffer = Buffer.from(arrayBuffer);
+      const audioKey = `${recordingId}/chunk_${chunkIndex}.wav`;
+      const filePath = join(BUCKET_DIR, audioKey);
+      await writeFile(filePath, audioBuffer);
+      console.log(`🔊 Stored audio: ${audioKey}`);
+    }
+
     if (transcript) {
-      bucketKey = `${sessionId}/chunk_${chunkIndex}.txt`;
+      bucketKey = `${recordingId}/chunk_${chunkIndex}.txt`;
       const filePath = join(BUCKET_DIR, bucketKey);
       await writeFile(filePath, transcript);
       console.log(`📝 Stored transcript: ${bucketKey}`);
     }
 
-    // ─── Step 4: Write ack to database ──────────────────────────
-    await db.insert(chunkAcks).values({
-      id: chunkId,
-      sessionId,
-      chunkIndex: Number(chunkIndex),
-      bucketKey,
-      duration: Math.round(Number(duration || 0) * 1000),
-      transcript: transcript || null,
-    }).onConflictDoUpdate({
-      target: chunkAcks.id,
-      set: {
-        bucketKey,
-        uploadedAt: new Date(),
-        verified: false,
-      },
-    });
-
-    console.log(`✅ Ack written for chunk ${chunkId}`);
-
+    // Just return success; no DB entry for chunks
     return c.json({ success: true, bucketKey });
   } catch (error: any) {
     console.error("🔥 Upload error details:", {
@@ -87,19 +78,21 @@ app.post("/api/chunks/upload", async (c) => {
 });
 
 // ─── Step 3 & 4 finalized: Upload full session (End-to-End) ───────
-app.post("/api/sessions/upload", async (c) => {
+app.post("/api/recordings/upload", async (c) => {
   try {
-    const { sessionId, totalDuration, fullTranscript } = await c.req.json();
+    const { recordingId, totalDuration, fullTranscript, recordingName } = await c.req.json();
 
-    if (!sessionId) {
-      return c.json({ error: "Missing sessionId" }, 400);
+    if (!recordingId) {
+      return c.json({ error: "Missing recordingId" }, 400);
     }
 
     // Ensure bucket directory exists
-    await mkdir(join(BUCKET_DIR, sessionId), { recursive: true });
+    await mkdir(join(BUCKET_DIR, recordingId), { recursive: true });
 
     // Store the full transcript as a whole
-    const fullBucketKey = `${sessionId}/full_session.txt`;
+    const sanitizedName = recordingName ? recordingName.replace(/[^a-zA-Z0-9_-]/g, '_') : '';
+    const nameSuffix = sanitizedName ? `_${sanitizedName}` : '';
+    const fullBucketKey = `${recordingId}/full_recording${nameSuffix}.txt`;
     const filePath = join(BUCKET_DIR, fullBucketKey);
     await writeFile(filePath, fullTranscript || "");
 
@@ -107,7 +100,8 @@ app.post("/api/sessions/upload", async (c) => {
 
     // DB acknowledgment for the whole session
     await db.insert(sessions).values({
-      id: sessionId,
+      id: recordingId,
+      recordingName: recordingName || null,
       fullBucketKey,
       totalDuration: Math.round(Number(totalDuration || 0) * 1000),
       fullTranscript: fullTranscript || null,
@@ -120,11 +114,11 @@ app.post("/api/sessions/upload", async (c) => {
       },
     });
 
-    console.log(`✅ Session finalized in DB: ${sessionId}`);
+    console.log(`✅ Recording finalized in DB: ${recordingId}`);
     return c.json({ success: true, fullBucketKey });
   } catch (error: any) {
-    console.error("🔥 Session finalize error:", error);
-    return c.json({ error: "Failed to finalize session", message: error.message }, 500);
+    console.error("🔥 Recording finalize error:", error);
+    return c.json({ error: "Failed to finalize recording", message: error.message }, 500);
   }
 });
 
@@ -159,10 +153,10 @@ app.post("/api/chunks/verify", async (c) => {
 });
 
 // ─── Get all acks for a session ───────────────────────────────────
-app.get("/api/chunks/:sessionId", async (c) => {
+app.get("/api/chunks/:recordingId", async (c) => {
   try {
-    const sessionId = c.req.param("sessionId");
-    const acks = await db.select().from(chunkAcks).where(eq(chunkAcks.sessionId, sessionId));
+    const recordingId = c.req.param("recordingId");
+    const acks = await db.select().from(chunkAcks).where(eq(chunkAcks.recordingId, recordingId));
     return c.json({ acks });
   } catch (error) {
     console.error("🔥 Fetch error:", error);

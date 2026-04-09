@@ -11,14 +11,14 @@ export interface OPFSChunk {
 
 export class OPFSStorage {
   private root: FileSystemDirectoryHandle | null = null
-  private sessionDir: FileSystemDirectoryHandle | null = null
+  private recordingDir: FileSystemDirectoryHandle | null = null
 
-  constructor(private sessionName: string) {}
+  constructor(private recordingName: string) {}
 
   async init() {
     try {
       this.root = await navigator.storage.getDirectory()
-      this.sessionDir = await this.root.getDirectoryHandle(this.sessionName, { create: true })
+      this.recordingDir = await this.root.getDirectoryHandle(this.recordingName, { create: true })
       return true
     } catch (error) {
       console.error("Failed to initialize OPFS storage:", error)
@@ -26,23 +26,23 @@ export class OPFSStorage {
     }
   }
 
-  static async listSessions(): Promise<string[]> {
+  static async listRecordings(): Promise<string[]> {
     const root = await navigator.storage.getDirectory()
-    const sessions: string[] = []
+    const recordings: string[] = []
     // @ts-expect-error - entries() is newer API
     for await (const [name, handle] of root.entries()) {
-      if (handle.kind === 'directory' && name.startsWith('session-')) {
-        sessions.push(name)
+      if (handle.kind === 'directory' && name.startsWith('recording-')) {
+        recordings.push(name)
       }
     }
-    return sessions
+    return recordings
   }
 
   async saveChunk(index: number, blob: Blob) {
-    if (!this.sessionDir) throw new Error("Storage not initialized")
+    if (!this.recordingDir) throw new Error("Storage not initialized")
 
     const fileName = `chunk_${index}.wav`
-    const fileHandle = await this.sessionDir.getFileHandle(fileName, { create: true })
+    const fileHandle = await this.recordingDir.getFileHandle(fileName, { create: true })
     const writable = await fileHandle.createWritable()
     await writable.write(blob)
     await writable.close()
@@ -51,10 +51,10 @@ export class OPFSStorage {
   }
 
   async saveTranscript(index: number, text: string) {
-    if (!this.sessionDir) throw new Error("Storage not initialized")
+    if (!this.recordingDir) throw new Error("Storage not initialized")
 
     const fileName = `chunk_${index}.txt`
-    const fileHandle = await this.sessionDir.getFileHandle(fileName, { create: true })
+    const fileHandle = await this.recordingDir.getFileHandle(fileName, { create: true })
     const writable = await fileHandle.createWritable()
     await writable.write(text)
     await writable.close()
@@ -62,12 +62,22 @@ export class OPFSStorage {
     return fileName
   }
 
+  async deleteChunk(index: number) {
+    if (!this.recordingDir) throw new Error("Storage not initialized")
+    try {
+      await this.recordingDir.removeEntry(`chunk_${index}.wav`)
+    } catch (e) {}
+    try {
+      await this.recordingDir.removeEntry(`chunk_${index}.txt`)
+    } catch (e) {}
+  }
+
   async getChunks(): Promise<OPFSChunk[]> {
-    if (!this.sessionDir) throw new Error("Storage not initialized")
+    if (!this.recordingDir) throw new Error("Storage not initialized")
 
     const chunks: OPFSChunk[] = []
     // @ts-expect-error - entries() is a newer API
-    for await (const [name, handle] of this.sessionDir.entries()) {
+    for await (const [name, handle] of this.recordingDir.entries()) {
       if (handle.kind === 'file' && name.startsWith('chunk_')) {
         const file = await handle.getFile()
         chunks.push({
@@ -86,10 +96,10 @@ export class OPFSStorage {
     })
   }
 
-  async clearSession() {
-    if (!this.root || !this.sessionName) return
+  async clearRecording() {
+    if (!this.root || !this.recordingName) return
     try {
-      await this.root.removeEntry(this.sessionName, { recursive: true })
+      await this.root.removeEntry(this.recordingName, { recursive: true })
     } catch (e) {
       // Ignore errors if directory doesn't exist
     }
