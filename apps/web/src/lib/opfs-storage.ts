@@ -67,9 +67,7 @@ export class OPFSStorage {
     try {
       await this.recordingDir.removeEntry(`chunk_${index}.wav`)
     } catch (e) {}
-    try {
-      await this.recordingDir.removeEntry(`chunk_${index}.txt`)
-    } catch (e) {}
+    // Deliberately keeping chunk_${index}.txt to allow full transcript recovery if needed
   }
 
   async getChunks(): Promise<OPFSChunk[]> {

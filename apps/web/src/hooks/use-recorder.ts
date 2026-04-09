@@ -188,9 +188,42 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     console.log(`🏁 Finalizing recording ${recordingIdRef.current}...`)
     
     try {
-      // We no longer read all chunks from OPFS for the transcript because successfully uploaded ones are deleted.
-      // We use our in-memory full transcript.
-      const fullTranscript = fullTranscriptRef.current
+      // We process OPFS files to retry any un-synced chunks and collect transcript
+      const opfsChunks = await storageRef.current.getChunks()
+      
+      const wavChunks = opfsChunks.filter(f => f.name.endsWith('.wav'))
+      for (const wChunk of wavChunks) {
+        const match = wChunk.name.match(/chunk_(\d+)\.wav/)
+        if (match) {
+          const idx = parseInt(match[1])
+          const tChunk = opfsChunks.find(f => f.name === `chunk_${idx}.txt`)
+          const text = tChunk ? await tChunk.blob.text() : undefined
+          
+          console.log(`♻️ Syncing un-uploaded chunk ${idx} from OPFS...`)
+          try {
+            const res = await uploadChunk(crypto.randomUUID(), recordingIdRef.current, idx, wChunk.blob, 5, text)
+            if (res.success) {
+              await storageRef.current.deleteChunk(idx) // Del only wav
+            }
+          } catch (e) {
+            console.error("Failed chunk sync:", e)
+          }
+        }
+      }
+
+      // Rebuild the full transcript robustly from all .txt files
+      let fullTranscript = ""
+      const sortedTxt = opfsChunks
+        .filter(f => f.name.endsWith('.txt'))
+        .sort((a, b) => parseInt(a.name.split('_')[1]) - parseInt(b.name.split('_')[1]))
+      
+      for (const tFile of sortedTxt) {
+        const text = await tFile.blob.text()
+        if (text) fullTranscript += (fullTranscript ? " " : "") + text
+      }
+      
+      // Fallback: use memory transcript if OPFS somehow didn't yield text
+      if (!fullTranscript) fullTranscript = fullTranscriptRef.current
       
       // We calculate total duration from recorder timing
       const totalDuration = pausedElapsedRef.current + (Date.now() - startTimeRef.current) / 1000
@@ -357,6 +390,47 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [chunks])
 
+  const syncOldRecording = useCallback(async (pastRecordingId: string, recordingName?: string) => {
+    const storage = new OPFSStorage(pastRecordingId)
+    const initRes = await storage.init()
+    if (!initRes) return false
+    
+    const opfsChunks = await storage.getChunks()
+    
+    // Sync all un-uploaded wavs
+    const wavChunks = opfsChunks.filter(f => f.name.endsWith('.wav'))
+    for (const wChunk of wavChunks) {
+      const match = wChunk.name.match(/chunk_(\d+)\.wav/)
+      if (match) {
+        const idx = parseInt(match[1])
+        const tChunk = opfsChunks.find(f => f.name === `chunk_${idx}.txt`)
+        const text = tChunk ? await tChunk.blob.text() : undefined
+        try {
+          const res = await uploadChunk(crypto.randomUUID(), pastRecordingId, idx, wChunk.blob, 5, text)
+          if (res.success) await storage.deleteChunk(idx)
+        } catch (e) {}
+      }
+    }
+
+    // Rebuild transcript
+    let transcript = ""
+    const sortedTxt = await storage.getChunks() // Refresh to be safe, though not needed since txt aren't deleted
+    for (const file of sortedTxt.filter(f => f.name.endsWith('.txt')).sort((a, b) => parseInt(a.name.split('_')[1]) - parseInt(b.name.split('_')[1]))) {
+      const text = await file.blob.text()
+      if (text) transcript += (transcript ? " " : "") + text
+    }
+
+    const duration = wavChunks.length * 5 || 5
+
+    // Force finalize over API
+    const result = await finalizeSessionUpload(pastRecordingId, duration, transcript, recordingName)
+    if (result.success) {
+      await storage.clearRecording() // Wipe entirely now that session is synced
+      return true
+    }
+    return false
+  }, [])
+
   // cleanup on unmount
   useEffect(() => {
     return () => {
@@ -369,5 +443,5 @@ export function useRecorder(options: UseRecorderOptions = {}) {
     }
   }, [])
 
-  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks, liveTranscript, recordingId }
+  return { status, start, stop, pause, resume, chunks, elapsed, stream, clearChunks, liveTranscript, recordingId, syncOldRecording }
 }
